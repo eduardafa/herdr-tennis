@@ -56,6 +56,7 @@
             "terminals": "tennis-play",
             "notes": "tennis-post-its",
             "github": "tennis-github",
+            "changes": "tennis-changes",
             "linear": false
           }
         },
@@ -200,6 +201,14 @@
           "content": {
             "mod": "github-prs"
           }
+        },
+        {
+          "id": "tennis-changes",
+          "type": "block",
+          "background": "background",
+          "content": {
+            "mod": "agent-changes"
+          }
         }
       ]
     },
@@ -212,6 +221,34 @@
       "resizable": false,
       "content": {
         "mod": "github-prs",
+        "props": {
+          "role": "watch"
+        }
+      }
+    },
+    {
+      "id": "tennis-changes-watch",
+      "type": "block",
+      "size": {
+        "px": 0
+      },
+      "resizable": false,
+      "content": {
+        "mod": "agent-changes",
+        "props": {
+          "role": "watch"
+        }
+      }
+    },
+    {
+      "id": "tennis-sessions-watch",
+      "type": "block",
+      "size": {
+        "px": 0
+      },
+      "resizable": false,
+      "content": {
+        "mod": "claude-sessions",
         "props": {
           "role": "watch"
         }
