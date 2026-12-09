@@ -27,6 +27,18 @@ Or copy `layouts/`, `mods/` and `themes/` into `~/.config/herdr-app/`, merge `ke
 - The left panel groups your agents into Rally (working), Challenge (needs you), Ready and Point (finished). Each space below shows the same marker for its busiest agent.
 - Click a section header, the Spaces header or a repo's arrow to fold it.
 
+## GitHub
+
+The third view, GITHUB, shows your open pull requests from the GitHub CLI (`gh`, signed in with `gh auth login`), in two tabs.
+
+- **My PRs**: the PRs you wrote and the ones assigned to you, grouped by repository, most recently updated first. Each shows whether it's approved, has changes requested or is waiting on reviewers, its open review threads, merge conflicts, merge queue or auto-merge, and "Assigned to you" when someone else wrote it.
+- **Review requests**: PRs waiting on your review, grouped by repository. People's PRs come first, longest waiting at the top; bot PRs (dependabot) fold under "N bot PRs". A "Code owner" badge marks the ones you were asked to review as a code owner.
+- Both tabs group PRs by account (an organization or your own user), then by repository. Click Order to choose which accounts come first; the order is saved on each machine, so a work laptop can put the company first and a personal one your own repos.
+- Ready PRs are solid cards with a green stripe on the left; drafts are faded, with a dashed outline and no stripe.
+- Every PR shows its number, how long it has waited or when it was last updated, its size, its checks ("14/14 checks", red when any failed, amber while running) and labels. Click it to open it on GitHub; Copy branch copies its branch name.
+- The VIEW switch counts your PRs, then review requests from people and from bots. It refreshes every 3 minutes, and Herdr notifies you when a person asks for a new review.
+- When someone @mentions you (or a team you're on) on a pull request, Herdr shows a notification within a minute with who it was and what they wrote. Unread mentions also sit in a MENTIONS box at the top of the GitHub view; click one to open it and mark it read.
+
 ## Post-its
 
 Sticky notes for the things you'd otherwise stick on your laptop, kept in `~/.config/herdr-app/post-its.json`.

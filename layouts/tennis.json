@@ -55,6 +55,7 @@
             "stack": "tennis-views",
             "terminals": "tennis-play",
             "notes": "tennis-post-its",
+            "github": "tennis-github",
             "linear": false
           }
         },
@@ -191,8 +192,30 @@
               "linear": false
             }
           }
+        },
+        {
+          "id": "tennis-github",
+          "type": "block",
+          "background": "background",
+          "content": {
+            "mod": "github-prs"
+          }
         }
       ]
+    },
+    {
+      "id": "tennis-github-watch",
+      "type": "block",
+      "size": {
+        "px": 0
+      },
+      "resizable": false,
+      "content": {
+        "mod": "github-prs",
+        "props": {
+          "role": "watch"
+        }
+      }
     }
   ]
 }
