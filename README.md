@@ -26,6 +26,7 @@ Or copy `layouts/`, `mods/` and `themes/` into `~/.config/herdr-app/`, merge `ke
 - Your name and a settings button sit under the Spaces list.
 - The left panel groups your agents into Rally (working), Challenge (needs you), Ready and Point (finished). Each space below shows the same marker for its busiest agent.
 - Click a section header, the Spaces header or a repo's arrow to fold it.
+- The gear at the right end of the tab bar picks which views show as tabs (TERMINALS always does) and whether tabs show their counts. Hiding the tab you're on goes back to Terminals; your choice is remembered.
 
 ## Pull requests
 
@@ -79,15 +80,15 @@ After your laptop restarts, Herdr notices the tabs that were running Claude and 
 
 Sticky notes for the things you'd otherwise stick on your laptop, kept in `~/.config/herdr-app/post-its.json`.
 
-- Switch between your terminals and the notes board with the VIEW switch under the scoreboard, `cmd-shift-y` (which also puts the cursor in the add box), or "Toggle Post-its" in the command palette. TERMINALS counts the agent sessions and plain terminals in the space you're in; POST-ITS counts urgent and other open notes, and overdue ones.
+- Switch between your terminals and the notes board with the VIEW switch under the scoreboard, `cmd-shift-y`, or "Toggle Post-its" in the command palette. TERMINALS counts the agent sessions and plain terminals in the space you're in; POST-ITS counts urgent and other open notes, and overdue ones.
 - Drag a view tab to put the views in the order you want; Herdr remembers it.
-- Type a note and press Enter. Click Options to add details or pick its tags, due date (Today, Tomorrow, Friday, Next Mon or a calendar), whether it repeats and colour.
+- Click **New post-it** (at the right of the Post-its title, next to the filters) to write one in a window over the whole screen, then press Enter or Add. The window also offers details, due date (Today, Tomorrow, Friday, Next Mon or a calendar), whether it repeats and colour.
 - Urgent notes are coral and priority notes orange; other notes take the colour you pick. Manage tags adds, renames and deletes your own tags.
 - Delete and Clear ask first in a small window. After you confirm, Undo brings the notes back for 10 seconds.
 - Drag a note onto another to put it before or after it; dropping it in Pinned pins it. Drag a note's bottom-right corner to resize it (double-click the corner for the normal size); a resized note that hides some text ends in "... more".
 - Click the pin in a note's top-right corner (or Pin in its editor) to keep it in a Pinned section at the top. The board groups the other notes into Overdue, Today, This week, Later and No date. Click a note to edit it in a window over the whole screen (Esc or a click outside saves and closes it), its box to mark it done.
 - In a note's editor: add details (several lines; lines starting with `-` show as bullets), set it to repeat (every day, weekdays, every week or every month; finishing it makes the next one).
-- Format a note's text and details: select words and click B, I, S or </> (or press Cmd+Shift+B, Cmd+I, Cmd+Shift+X, Cmd+E; Cmd+B stays Herdr's sidebar toggle), or turn lines into bullets. The buttons sit in Options and in the note's editor. Typing `**bold**`, `_italic_`, `~~strike~~` or `` `code` `` works too.
+- Format a note's text and details: select words and click B, I, S or </> (or press Cmd+Shift+B, Cmd+I, Cmd+Shift+X, Cmd+E; Cmd+B stays Herdr's sidebar toggle), or turn lines into bullets. The buttons sit in the New post-it window and in the note's editor. Typing `**bold**`, `_italic_`, `~~strike~~` or `` `code` `` works too.
 - Search notes, or filter by tag or colour, from the bar above the board; clicking a tag on a note filters by it too.
 - Deleting a note or a tag, or clearing Done, shows Undo for 10 seconds.
 - At 9:00 and 15:00 Herdr shows a reminder when notes are due today or overdue, and the Dock icon counts them.
