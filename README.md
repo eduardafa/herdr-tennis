@@ -60,6 +60,15 @@ The WORKTREES view lists every checkout of the git repos open in your spaces, gr
 - A row is **Ready to remove** when its PR is merged or closed and nothing is uncommitted, when its remote branch was deleted and nothing is left to push, or when its folder is gone. **Remove** asks first, deletes the folder and, when the PR is merged, the local branch. **Remove N ready** does that for all of them, except those with a space open.
 - Filters: All, In progress, Ready to remove. The search box narrows the list by folder, branch, PR number or title, Linear issue, last commit or space name. The VIEW switch counts the checkouts, and in green the ones ready to remove. Local state refreshes every minute; PRs and Linear every 3 minutes.
 
+## CI
+
+The CI view shows the checks on your open pull requests, failing ones first.
+
+- Each pull request shows its checks' state and how many workflows passed. Failing and running workflows are listed; the ones that passed fold into one line. When a workflow runs more than once on the same commit, the latest run counts, and skipped runs are only counted. If GitHub still shows the PR as failing because of an older failed or cancelled run that a later run replaced, the card says so.
+- A failed workflow opens to its jobs. **Show log** on a failed job shows the lines before the first error and the errors themselves, with Copy and Open job. **Re-run failed jobs** re-runs only those; **Cancel** stops a running run after asking.
+- A pull request in the merge queue shows its position, the estimated time to merge and the queue's own checks.
+- Herdr notifies you when a pull request's checks finish, with the failing workflows. The VIEW switch counts pull requests failing (red), running and passed. Checks refresh every 30 seconds while any are running, else every minute.
+
 ## Resume Claude sessions
 
 Press `cmd-shift-r` (or "Resume a Claude session" in the palette) for your recent Claude Code sessions with their title, last prompt, folder, branch and when they were last active. Enter or a click resumes one in its own new space; Shift+Enter or As a tab adds it as a tab to the space already open on its folder. A running one takes you to it.
