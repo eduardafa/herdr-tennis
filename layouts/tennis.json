@@ -57,6 +57,7 @@
             "notes": "tennis-post-its",
             "github": "tennis-github",
             "changes": "tennis-changes",
+            "worktrees": "tennis-worktrees",
             "linear": false
           }
         },
@@ -209,6 +210,18 @@
           "content": {
             "mod": "agent-changes"
           }
+        },
+        {
+          "id": "tennis-worktrees",
+          "type": "block",
+          "background": "background",
+          "content": {
+            "mod": "worktrees",
+            "props": {
+              "stack": "tennis-views",
+              "terminals": "tennis-play"
+            }
+          }
         }
       ]
     },
@@ -235,6 +248,20 @@
       "resizable": false,
       "content": {
         "mod": "agent-changes",
+        "props": {
+          "role": "watch"
+        }
+      }
+    },
+    {
+      "id": "tennis-worktrees-watch",
+      "type": "block",
+      "size": {
+        "px": 0
+      },
+      "resizable": false,
+      "content": {
+        "mod": "worktrees",
         "props": {
           "role": "watch"
         }
