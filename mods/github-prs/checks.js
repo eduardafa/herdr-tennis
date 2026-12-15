@@ -1,25 +1,25 @@
-import { View, div, svg } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, exec, props, checking, setShared, shared, notify, settings } from "herdr";
+import { exec, notify, settings } from "herdr";
 
-const IDLE_MS = 60000;
-const BUSY_MS = 30000;
-const POLL_MS = 500;
-const STARTUP_MS = 4000;
-const WATCHER_STALE_MS = 150000;
+export const IDLE_MS = 60000;
+export const BUSY_MS = 30000;
+export const POLL_MS = 500;
+export const STARTUP_MS = 4000;
+export const WATCHER_STALE_MS = 150000;
 const AFTER_ACTION_MS = 4000;
-const TICK_MS = 5000;
-const DATA_KEY = "ci.data";
-const COUNTS_KEY = "ci.counts";
-const REFRESH_KEY = "ci.refresh";
-const WATCHER_KEY = "ci.watcher";
+export const TICK_MS = 5000;
+export const DATA_KEY = "ci.data";
+export const COUNTS_KEY = "ci.counts";
+export const REFRESH_KEY = "ci.refresh";
+export const WATCHER_KEY = "ci.watcher";
 const STATES_KEY = "ci.states";
-const VIEW = { stack: "tennis-views", child: "tennis-ci" };
-const PR_ICON = "mods/workspace-chrome/git-compare.svg";
+const CONFLICTS_KEY = "ci.conflicts";
+export const PROBLEMS_KEY = "github.problems";
+const VIEW = { stack: "tennis-views", child: "tennis-github" };
 const CHECK_ICON = "mods/workspace-chrome/check.svg";
 const X_ICON = "mods/workspace-chrome/x.svg";
 const CLOCK_ICON = "mods/workspace-chrome/clock.svg";
-const CIRCLE_ICON = "mods/workspace-chrome/circle-check.svg";
 const MINUS_ICON = "mods/workspace-chrome/minus.svg";
 const LAYERS_ICON = "mods/workspace-chrome/layers.svg";
 const GREEN = "#3fb950";
@@ -32,16 +32,11 @@ const SUITES = `checkSuites(first: 30) { nodes { status conclusion app { name }
   checkRuns(first: 30) { nodes { databaseId name status conclusion startedAt completedAt detailsUrl } } } }`;
 const QUERY = `query { search(query: "author:@me is:pr is:open archived:false", type: ISSUE, first: 30) { nodes { ... on PullRequest {
   id number title url isDraft updatedAt headRefName repository { nameWithOwner }
+  mergeable isInMergeQueue autoMergeRequest { enabledAt }
   mergeQueueEntry { position state estimatedTimeToMerge headCommit { ${SUITES} } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } ${SUITES} } } }
 } } } }`;
-const FILTERS = [
-  { key: "all", label: "All" },
-  { key: "failed", label: "Failing" },
-  { key: "running", label: "Running" },
-  { key: "passed", label: "Passed" },
-];
-const STYLE = {
+export const STYLE = {
   failed: { color: RED, icon: X_ICON, word: "failed" },
   running: { color: AMBER, icon: CLOCK_ICON, word: "running" },
   queued: { color: AMBER, icon: CLOCK_ICON, word: "queued" },
@@ -52,17 +47,45 @@ const STYLE = {
 };
 const RANK = { failed: 0, running: 1, queued: 1, cancelled: 2, passed: 3, none: 4 };
 
-const watching = () => props()?.role === "watch";
 const pad = (n) => String(n).padStart(2, "0");
-const clock = (date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
-function span(ms) {
+export function span(ms) {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ${pad(seconds % 60)}s`;
   return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`;
+}
+
+export async function fetchSteps(repo, jobId) {
+  const r = await exec("gh", ["api", `repos/${repo}/actions/jobs/${jobId}`, "--jq", ".steps"], { timeout: 30000 })
+    .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+  if (r.code !== 0) return { error: /Not Found|404/.test(r.stderr ?? "") ? "This check has no steps on GitHub Actions." : (r.stderr ?? "").trim() || "Could not load the steps." };
+  const steps = JSON.parse(r.stdout || "[]").map((s) => ({
+    number: s.number, name: s.name, state: stateOf((s.status ?? "").toUpperCase(), (s.conclusion ?? "").toUpperCase()),
+    startedAt: s.started_at, completedAt: s.completed_at,
+  }));
+  return { steps };
+}
+
+export function stepsBox(id, entry, now, t) {
+  const box = v_flex().id(id).flex_none().ml(22).mt(2).py(4).px(6).gap(1).rounded(6).bg(t.background).border_1().border_color(t.border);
+  if (!entry || entry.loading) return box.child(div().px(4).py(3).text_size(11).text_color(t.dim).child("Loading the steps..."));
+  if (entry.error) return box.child(div().px(4).py(3).text_size(11).text_color(t.dim).child(entry.error));
+  if (!entry.steps.length) return box.child(div().px(4).py(3).text_size(11).text_color(t.dim).child("No steps yet."));
+  return box.children(entry.steps.map((s) => {
+    const style = STYLE[s.state] ?? STYLE.none;
+    const time = s.startedAt ? (s.completedAt ? span(new Date(s.completedAt) - new Date(s.startedAt)) : `${span(now - new Date(s.startedAt))} so far`) : "";
+    const quiet = s.state === "skipped";
+    return h_flex().flex_none().h(20).px(4).gap(7).items_center().rounded(4).text_size(11)
+      .when(s.state === "failed", (el) => el.bg(`${RED}14`))
+      .child(svg(style.icon).size(10).text_color(style.color))
+      .child(div().flex_none().w(18).text_color(t.dim).child(String(s.number)))
+      .child(div().flex_1().min_w(0).truncate().text_color(quiet ? t.dim : s.state === "failed" ? t.foreground : t.muted)
+        .font_weight(s.state === "failed" ? 700 : 400).child(s.name))
+      .child(div().flex_none().text_color(s.state === "running" ? AMBER : t.dim).child(time));
+  }));
 }
 
 function stateOf(status, conclusion) {
@@ -132,6 +155,8 @@ function toPr(node) {
     title: node.title,
     url: node.url,
     draft: node.isDraft,
+    conflicts: node.mergeable === "CONFLICTING",
+    queued: Boolean(node.isInMergeQueue || node.autoMergeRequest),
     branch: node.headRefName,
     updatedAt: node.updatedAt,
     workflows,
@@ -155,84 +180,40 @@ function cleanLog(raw) {
   return { errors: errors.slice(0, ERROR_LINES), more: Math.max(0, errors.length - ERROR_LINES), before };
 }
 
-export default class Ci extends View {
-  init(_props, cx) {
-    this.filter = localStorage.getItem("ci.filter") ?? "all";
+export async function fetchChecks() {
+  const result = await exec("gh", ["api", "graphql", "-f", `query=${QUERY}`], { timeout: 60000 });
+  if (result.code !== 0) throw new Error(result.stderr.trim() || "gh api graphql failed");
+  const body = JSON.parse(result.stdout);
+  if (body.errors?.length && !body.data) throw new Error(body.errors[0].message);
+  return (body.data?.search?.nodes ?? []).filter((n) => n?.id).map(toPr)
+    .sort((a, b) => RANK[a.state] - RANK[b.state] || b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function problemsOf(prs) {
+  return prs
+    .filter((pr) => !pr.draft && (pr.conflicts || pr.state === "failed" || pr.queue?.overall === "failed"))
+    .map((pr) => ({
+      id: pr.id, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url, conflicts: pr.conflicts, queued: pr.queued,
+      failing: [...pr.workflows, ...(pr.queue?.workflows ?? [])].filter((w) => w.state === "failed").map((w) => w.name),
+    }));
+}
+
+export function checkCounts(prs) {
+  return {
+    failed: prs.filter((pr) => pr.state === "failed").length,
+    running: prs.filter((pr) => pr.state === "running").length,
+    passed: prs.filter((pr) => pr.state === "passed").length,
+  };
+}
+
+export class ChecksPanel {
+  constructor() {
     this.open = new Set();
     this.logs = new Map();
-    this.scanning = false;
-    this.confirm = null;
     this.busy = new Set();
+    this.confirm = null;
     this.states = null;
-    this.seenRefresh = shared(REFRESH_KEY) ?? 0;
-    if (checking()) return;
-    if (watching()) {
-      this.scan(cx);
-      this.schedule(cx);
-      cx.timer.every(POLL_MS, (cx) => {
-        const asked = shared(REFRESH_KEY) ?? 0;
-        if (asked > this.seenRefresh) {
-          this.seenRefresh = asked;
-          this.scan(cx);
-        }
-      });
-      return;
-    }
-    cx.timer.after(STARTUP_MS, (cx) => { if (this.scanner()) this.scan(cx); });
-    cx.timer.every(TICK_MS, (cx) => { if (shared(DATA_KEY)?.prs?.some((pr) => pr.state === "running" || pr.queue)) cx.notify(); });
-    cx.timer.every(IDLE_MS, (cx) => { if (this.scanner()) this.scan(cx); });
-  }
-
-  schedule(cx) {
-    cx.timer.every(BUSY_MS, (cx) => {
-      const data = shared(DATA_KEY);
-      const busy = data?.prs?.some((pr) => pr.state === "running" || pr.queue);
-      const stale = Date.now() - (data?.updated ?? 0) >= IDLE_MS - 1000;
-      if (busy || stale) this.scan(cx);
-    });
-  }
-
-  scanner() {
-    return watching() || Date.now() - (shared(WATCHER_KEY) ?? 0) > WATCHER_STALE_MS;
-  }
-
-  refresh(cx) {
-    if (this.scanner() && !watching()) this.scan(cx);
-    else setShared(REFRESH_KEY, Date.now());
-  }
-
-  scan(cx) {
-    if (this.scanning) return;
-    this.scanning = true;
-    const before = shared(DATA_KEY);
-    if (before) setShared(DATA_KEY, { ...before, scanning: true });
-    cx.spawn(async (cx) => {
-      try {
-        const result = await exec("gh", ["api", "graphql", "-f", `query=${QUERY}`], { timeout: 60000 });
-        if (result.code !== 0) throw new Error(result.stderr.trim() || "gh api graphql failed");
-        const body = JSON.parse(result.stdout);
-        if (body.errors?.length && !body.data) throw new Error(body.errors[0].message);
-        const prs = (body.data?.search?.nodes ?? []).filter((n) => n?.id).map(toPr)
-          .sort((a, b) => RANK[a.state] - RANK[b.state] || b.updatedAt.localeCompare(a.updatedAt));
-        if (watching()) this.announce(prs);
-        setShared(DATA_KEY, { prs, updated: Date.now(), scanning: false, error: null });
-        if (watching()) setShared(WATCHER_KEY, Date.now());
-        const counts = {
-          failed: prs.filter((pr) => pr.state === "failed").length,
-          running: prs.filter((pr) => pr.state === "running").length,
-          passed: prs.filter((pr) => pr.state === "passed").length,
-        };
-        if (JSON.stringify(counts) !== JSON.stringify(shared(COUNTS_KEY))) setShared(COUNTS_KEY, counts);
-      } catch (e) {
-        const message = String(e?.message ?? e);
-        const error = /not found|ENOENT|No such file/i.test(message)
-          ? "The GitHub CLI (gh) isn't installed. Install it with: brew install gh"
-          : /auth|login|401/i.test(message) ? "gh isn't signed in. In a terminal, run: gh auth login" : message;
-        setShared(DATA_KEY, { ...(shared(DATA_KEY) ?? { prs: [] }), scanning: false, error });
-      }
-      this.scanning = false;
-      cx.notify();
-    });
+    this.requestRefresh = null;
   }
 
   announce(prs) {
@@ -251,7 +232,22 @@ export default class Ci extends View {
     }
     this.states = now;
     localStorage.setItem(STATES_KEY, JSON.stringify(now));
+    const before = this.conflicts ?? JSON.parse(localStorage.getItem(CONFLICTS_KEY) ?? "null");
+    const conflicting = prs.filter((pr) => pr.conflicts && !pr.draft).map((pr) => pr.id);
+    if (before) {
+      for (const pr of prs.filter((p) => p.conflicts && !p.draft && !before.includes(p.id)).slice(0, 3)) {
+        notify({
+          title: `Merge conflicts: ${pr.repo.split("/")[1]} #${pr.number}`,
+          body: `${pr.title}${pr.queued ? ". It can't merge until they're fixed." : ""}`,
+          level: "error",
+          action: { name: "layout.select", args: VIEW },
+        });
+      }
+    }
+    this.conflicts = conflicting;
+    localStorage.setItem(CONFLICTS_KEY, JSON.stringify(conflicting));
   }
+
 
   act(key, args, done, cx) {
     this.busy.add(key);
@@ -260,7 +256,7 @@ export default class Ci extends View {
       const r = await exec("gh", args, { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
       this.busy.delete(key);
       notify(r.code === 0 ? { title: done, level: "success", timeout: 4000 } : { title: "GitHub refused it", body: (r.stderr ?? "").trim(), level: "error" });
-      cx.timer.after(AFTER_ACTION_MS, (cx) => this.refresh(cx));
+      cx.timer.after(AFTER_ACTION_MS, (cx) => this.requestRefresh?.(cx));
       cx.notify();
     });
   }
@@ -352,18 +348,41 @@ export default class Ci extends View {
         .when(more > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(`and ${more} more`))));
   }
 
+  toggleSteps(pr, job, cx) {
+    const key = String(job.id);
+    this.steps ??= new Map();
+    if (this.steps.has(key)) {
+      this.steps.delete(key);
+      cx.notify();
+      return;
+    }
+    this.steps.set(key, { loading: true });
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const entry = await fetchSteps(pr.repo, key);
+      if (!this.steps.has(key)) return;
+      this.steps.set(key, entry);
+      cx.notify();
+    });
+  }
+
   jobRow(pr, job, now, t) {
     const failed = job.state === "failed";
     const showing = this.logs.has(String(job.id));
+    const stepsOpen = this.steps?.has(String(job.id)) ?? false;
     const time = job.startedAt ? (job.completedAt ? span(new Date(job.completedAt) - new Date(job.startedAt)) : `${span(now - new Date(job.startedAt))} so far`) : "";
     return v_flex().flex_none().gap(2)
-      .child(h_flex().id(`job-${job.id}`).flex_none().ml(22).h(22).gap(7).items_center().text_size(11.5)
+      .child(h_flex().id(`job-${job.id}`).flex_none().ml(12).pl(4).h(22).gap(7).items_center().rounded(4).text_size(11.5).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).tooltip(stepsOpen ? "Hide the steps" : "Show the steps")
+        .on_click((_e, cx) => this.toggleSteps(pr, job, cx))
+        .child(svg(`mods/workspace-chrome/chevron-${stepsOpen ? "down" : "right"}.svg`).size(8).text_color(t.dim))
         .child(this.icon(job.state, 10))
         .child(div().min_w(0).truncate().text_color(failed ? t.foreground : t.muted).child(job.name))
         .child(div().flex_none().text_color(t.dim).child(time))
         .child(div().flex_1())
         .when(failed, (el) => el.child(this.button(`show-log-${job.id}`, showing ? "Hide log" : "Show log", t, (cx) => this.toggleLog(pr, job, cx))))
         .child(this.link(`open-${job.id}`, "Open", job.url, t)))
+      .when(stepsOpen, (el) => el.child(stepsBox(`steps-${job.id}`, this.steps.get(String(job.id)), now, t)))
       .when(showing, (el) => el.child(this.logBox(pr, job, t)));
   }
 
@@ -418,34 +437,6 @@ export default class Ci extends View {
       .when(!passed.length && skipped > 0, (el) => el.child(div().px(6).text_size(11).text_color(t.dim).child(`${skipped} skipped`)));
   }
 
-  card(pr, now, t) {
-    const style = STYLE[pr.state];
-    const counts = ["failed", "running", "queued", "cancelled"]
-      .map((state) => [state, pr.workflows.filter((w) => w.state === state).length]).filter(([, n]) => n > 0);
-    const ran = pr.workflows.filter((w) => w.state !== "skipped");
-    const passedCount = ran.filter((w) => w.state === "passed").length;
-    return v_flex().id(`ci-${pr.id}`).flex_none().mt(12).p(12).gap(8).rounded(10).bg(t.chrome).border_1()
-      .border_color(pr.state === "failed" ? `${RED}88` : t.border)
-      .child(h_flex().gap(8).items_center()
-        .child(this.icon(pr.state, 14))
-        .child(div().id(`pr-${pr.id}`).flex_none().text_size(13.5).font_weight(800).text_color(t.foreground).cursor_pointer()
-          .hover((s) => s.text_color(t.accent))
-          .tooltip("Open the pull request on GitHub")
-          .on_click(() => exec("open", [pr.url]))
-          .child(`#${pr.number}`))
-        .child(div().flex_1().min_w(0).truncate().text_size(13).font_weight(600).text_color(t.foreground).child(pr.title))
-        .when(pr.draft, (el) => el.child(div().flex_none().px(6).rounded(4).text_size(10.5).text_color(t.dim).border_1().border_color(t.border).child("Draft")))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(pr.repo.split("/")[1])))
-      .child(h_flex().gap(10).items_center().text_size(11.5).text_color(t.muted)
-        .child(div().flex_none().min_w(0).max_w(360).truncate().child(pr.branch))
-        .child(div().flex_none().font_weight(700).text_color(style.color).child(pr.state === "none" ? (pr.workflows.length ? "All checks skipped" : "No checks yet") : `Checks ${style.word}`))
-        .children(counts.map(([state, n]) => div().flex_none().text_color(STYLE[state].color).child(`${n} ${STYLE[state].word}`)))
-        .when(ran.length > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(`${passedCount} of ${plural(ran.length, "workflow")} passed`))))
-      .when(this.githubDisagrees(pr), (el) => el.child(div().text_size(11.5).text_color(t.dim)
-        .child(`GitHub shows this PR as failing because it still counts ${this.replacedText(pr)} that a later run replaced and that passed.`)))
-      .when(Boolean(pr.queue), (el) => el.child(this.queueBox(pr, now, t)))
-      .when(pr.workflows.length > 0, (el) => el.child(this.workflowList(pr, pr.workflows, now, t, "")));
-  }
 
   githubDisagrees(pr) {
     return (pr.githubState === "FAILURE" || pr.githubState === "ERROR") && pr.state !== "failed" && pr.replaced.length > 0;
@@ -470,27 +461,6 @@ export default class Ci extends View {
       .when(q.workflows.length > 0, (el) => el.child(this.workflowList(pr, q.workflows, now, t, "queue:")));
   }
 
-  visible(pr, filter = this.filter) {
-    if (filter === "failed") return pr.state === "failed" || pr.queue?.overall === "failed";
-    if (filter === "running") return pr.state === "running" || Boolean(pr.queue);
-    if (filter === "passed") return pr.state === "passed";
-    return true;
-  }
-
-  filters(prs, t) {
-    return h_flex().p(3).gap(3).items_center().rounded(9).bg(t.chrome).border_1().border_color(t.border)
-      .children(FILTERS.map((f) => {
-        const on = this.filter === f.key;
-        const n = prs.filter((pr) => this.visible(pr, f.key)).length;
-        return h_flex().id(`ci-filter-${f.key}`).h(28).px(12).gap(6).items_center().rounded(7).cursor_pointer()
-          .text_size(12).font_weight(on ? 700 : 500)
-          .bg(on ? t.accent : "#00000000").text_color(on ? t.accent_foreground : t.muted)
-          .when(!on, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
-          .on_click((_e, cx) => { this.filter = f.key; localStorage.setItem("ci.filter", f.key); cx.notify(); })
-          .child(f.label)
-          .child(div().font_weight(800).child(String(n)));
-      }));
-  }
 
   confirmDialog(t) {
     const { pr, w } = this.confirm;
@@ -511,39 +481,35 @@ export default class Ci extends View {
           .child(button("ci-cancel", "Cancel run", true, (cx) => this.cancel(pr, w, cx)))));
   }
 
-  body(data, now, t) {
-    if (!data) return div().py(14).text_size(12.5).text_color(t.dim).child("Loading your pull requests' checks...");
-    if (data.error && !data.prs.length) {
-      return v_flex().gap(4).py(14).text_size(12.5)
-        .child(div().text_color(t.blocked).child("Couldn't load your checks."))
-        .child(div().text_color(t.muted).child(data.error));
-    }
-    if (!data.prs.length) return div().py(14).text_size(12.5).text_color(t.dim).child("You have no open pull requests.");
-    const shown = data.prs.filter((pr) => this.visible(pr));
-    if (!shown.length) return div().py(14).text_size(12.5).text_color(t.dim).child("No pull requests match.");
-    return v_flex().pb(20).children(shown.map((pr) => this.card(pr, now, t)));
+
+  summary(pr) {
+    const style = STYLE[pr.state];
+    const failing = pr.workflows.filter((w) => w.state === "failed").length;
+    const running = pr.workflows.filter((w) => w.state === "running" || w.state === "queued").length;
+    if (pr.state === "none") return { text: pr.workflows.length ? "Checks skipped" : "No checks", color: style.color };
+    if (failing) return { text: `${failing} failing`, color: style.color };
+    if (running) return { text: `${running} running`, color: style.color };
+    return { text: `Checks ${style.word}`, color: style.color };
   }
 
-  render() {
-    if (watching()) return div();
-    const t = theme();
-    const data = shared(DATA_KEY) ?? null;
-    const now = Date.now();
-    const status = data?.scanning ? "Refreshing..." : data?.updated ? `${data.error ? "Refresh failed, last" : "Updated"} ${clock(new Date(data.updated))}` : "";
-    return v_flex().id("ci").relative().size_full().min_h(0).bg(t.background).text_size(13)
-      .child(h_flex().h(48).flex_none().px(20).gap(10).items_center().text_size(12).text_color(t.dim)
-        .child(svg(CIRCLE_ICON).size(14).text_color(t.accent))
-        .child(div().text_size(15).font_weight(700).text_color(t.foreground).child("CI"))
-        .child(div().text_size(12).text_color(t.dim).child("Checks on your open pull requests"))
-        .child(div().flex_1())
-        .child(div().child(status))
-        .child(div().id("ci-refresh").px(8).py(3).rounded(5).cursor_pointer().bg(t.raised).text_color(t.foreground)
-          .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => this.refresh(cx))
-          .child("Refresh")))
-      .when(Boolean(data?.prs?.length), (el) => el.child(h_flex().flex_none().w_full().px(20).mt(6).justify_center().child(this.filters(data.prs, t))))
-      .child(v_flex().id("ci-list").flex_1().min_h(0).mt(4).overflow_y_scrollbar()
-        .child(h_flex().w_full().px(20).justify_center().child(v_flex().w_full().max_w(920).child(this.body(data, now, t)))))
-      .when(Boolean(this.confirm), (el) => el.child(this.confirmDialog(t)));
+  details(pr, now, t) {
+    const counts = ["failed", "running", "queued", "cancelled"]
+      .map((state) => [state, pr.workflows.filter((w) => w.state === state).length]).filter(([, n]) => n > 0);
+    const ran = pr.workflows.filter((w) => w.state !== "skipped");
+    const passedCount = ran.filter((w) => w.state === "passed").length;
+    const style = STYLE[pr.state];
+    return v_flex().id(`checks-${pr.id}`).flex_none().w_full().p(10).gap(6).rounded(8).bg(t.chrome).border_1()
+      .border_color(pr.state === "failed" ? `${RED}88` : t.border)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => cx.stop_propagation())
+      .child(h_flex().gap(10).items_center().text_size(11.5).text_color(t.muted)
+        .child(this.icon(pr.state, 12))
+        .child(div().flex_none().font_weight(700).text_color(style.color).child(pr.state === "none" ? (pr.workflows.length ? "All checks skipped" : "No checks yet") : `Checks ${style.word}`))
+        .children(counts.map(([state, n]) => div().flex_none().text_color(STYLE[state].color).child(`${n} ${STYLE[state].word}`)))
+        .when(ran.length > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(`${passedCount} of ${plural(ran.length, "workflow")} passed`))))
+      .when(this.githubDisagrees(pr), (el) => el.child(div().text_size(11.5).text_color(t.dim)
+        .child(`GitHub shows this PR as failing because it still counts ${this.replacedText(pr)} that a later run replaced and that passed.`)))
+      .when(Boolean(pr.queue), (el) => el.child(this.queueBox(pr, now, t)))
+      .when(pr.workflows.length > 0, (el) => el.child(this.workflowList(pr, pr.workflows, now, t, "")));
   }
 }

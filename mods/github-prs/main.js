@@ -1,6 +1,11 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, exec, notify, setShared, shared, checking, props } from "herdr";
+import {
+  ChecksPanel, fetchChecks, checkCounts as checksTally, DATA_KEY as CHECKS_KEY, COUNTS_KEY as CHECK_COUNTS_KEY, REFRESH_KEY as CHECKS_REFRESH_KEY,
+  WATCHER_KEY as CHECKS_WATCHER_KEY, PROBLEMS_KEY, problemsOf, IDLE_MS, BUSY_MS, POLL_MS, STARTUP_MS, WATCHER_STALE_MS, TICK_MS,
+} from "./checks.js";
+import { ReviewPanel, reviewKey } from "./review.js";
 
 const REFRESH_MS = 180000;
 const MENTIONS_MS = 60000;
@@ -21,7 +26,7 @@ const TABS = [
 ];
 const FIELDS = `
   ... on PullRequest {
-    id number title url isDraft createdAt updatedAt additions deletions changedFiles reviewDecision headRefName
+    id number title url isDraft createdAt updatedAt additions deletions changedFiles reviewDecision headRefName headRefOid
     mergeable isInMergeQueue autoMergeRequest { enabledAt }
     author { login __typename }
     repository { nameWithOwner }
@@ -34,12 +39,18 @@ const FIELDS = `
       nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } ... on Team { name } } } }
     }
   }`;
-const search = (alias, query) => `${alias}: search(query: "${query} is:pr is:open archived:false", type: ISSUE, first: 100) { nodes { ${FIELDS} } }`;
+const AGAIN_FIELDS = `
+  ... on PullRequest {
+    reviews(last: 30) { nodes { author { login } state submittedAt } }
+    lastCommit: commits(last: 1) { nodes { commit { committedDate } } }
+  }`;
+const search = (alias, query, first = 100, extra = "") => `${alias}: search(query: "${query} is:pr is:open archived:false", type: ISSUE, first: ${first}) { nodes { ${FIELDS} ${extra} } }`;
 const QUERY = `query {
   viewer { login }
   ${search("reviews", "review-requested:@me")}
   ${search("mine", "author:@me")}
   ${search("assigned", "assignee:@me")}
+  ${search("again", "reviewed-by:@me -author:@me -is:draft", 40, AGAIN_FIELDS)}
 }`;
 const PASSED = ["SUCCESS", "NEUTRAL", "COMPLETED"];
 const RUNNING = ["PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "EXPECTED"];
@@ -68,6 +79,17 @@ function checkCounts(rollup) {
   const running = sum(RUNNING);
   const total = contexts.totalCount - skipped;
   return { passed, running, failed: total - passed - running, skipped, total };
+}
+
+function againOf(pr, me) {
+  if (pr.reviewDecision === "APPROVED" || pr.isDraft) return null;
+  const mine = (pr.reviews?.nodes ?? []).filter((r) => r.author?.login === me && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state));
+  const last = mine[mine.length - 1];
+  if (!last) return null;
+  const pushed = pr.lastCommit?.nodes?.[0]?.commit?.committedDate ?? null;
+  if (last.state === "DISMISSED") return { reason: "dismissed", since: pushed && pushed > last.submittedAt ? pushed : last.submittedAt };
+  if (last.state === "CHANGES_REQUESTED" && pushed && pushed > last.submittedAt) return { reason: "updated", since: pushed };
+  return null;
 }
 
 function toRow(pr, me) {
@@ -107,6 +129,7 @@ function toRow(pr, me) {
     inQueue: pr.isInMergeQueue,
     autoMerge: Boolean(pr.autoMergeRequest),
     branch: pr.headRefName,
+    head: pr.headRefOid,
     labels: pr.labels.nodes,
   };
 }
@@ -130,13 +153,92 @@ export default class GitHub extends View {
     this.mentionsLoaded = false;
     this.ownerOrder = JSON.parse(localStorage.getItem("github.ownerOrder") ?? "[]");
     this.ordering = false;
+    this.checks = new ChecksPanel();
+    this.review = new ReviewPanel();
+    this.review.requestRefresh = (cx) => { this.refresh(cx); this.refreshChecks(cx); };
+    this.openRow = null;
+    this.checks.requestRefresh = (cx) => this.refreshChecks(cx);
+    this.checksOpen = new Map();
+    this.failingOnly = false;
+    this.scanningChecks = false;
+    this.seenChecksRefresh = shared(CHECKS_REFRESH_KEY) ?? 0;
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(REFRESH_MS, (cx) => this.refresh(cx));
     if (watching()) {
       this.pollMentions(cx);
       cx.timer.every(MENTIONS_MS, (cx) => this.pollMentions(cx));
+      this.scanChecks(cx);
+      cx.timer.every(BUSY_MS, (cx) => {
+        const data = shared(CHECKS_KEY);
+        const busy = data?.prs?.some((pr) => pr.state === "running" || pr.queue);
+        if (busy || Date.now() - (data?.updated ?? 0) >= IDLE_MS - 1000) this.scanChecks(cx);
+      });
+      cx.timer.every(POLL_MS, (cx) => {
+        const asked = shared(CHECKS_REFRESH_KEY) ?? 0;
+        if (asked > this.seenChecksRefresh) {
+          this.seenChecksRefresh = asked;
+          this.scanChecks(cx);
+        }
+      });
+      return;
     }
+    this.review.loadCache(cx);
+    cx.timer.every(1000, (cx) => { if ([...this.review.guides.values()].some((g) => g.running)) cx.notify(); });
+    cx.timer.after(STARTUP_MS, (cx) => { if (this.checksScanner()) this.scanChecks(cx); });
+    cx.timer.every(IDLE_MS, (cx) => { if (this.checksScanner()) this.scanChecks(cx); });
+    cx.timer.every(TICK_MS, (cx) => { if (shared(CHECKS_KEY)?.prs?.some((pr) => pr.state === "running" || pr.queue)) cx.notify(); });
+  }
+
+  checksScanner() {
+    return watching() || Date.now() - (shared(CHECKS_WATCHER_KEY) ?? 0) > WATCHER_STALE_MS;
+  }
+
+  refreshChecks(cx) {
+    if (this.checksScanner() && !watching()) this.scanChecks(cx);
+    else setShared(CHECKS_REFRESH_KEY, Date.now());
+  }
+
+  scanChecks(cx) {
+    if (this.scanningChecks) return;
+    this.scanningChecks = true;
+    cx.spawn(async (cx) => {
+      try {
+        const prs = await fetchChecks();
+        if (watching()) this.checks.announce(prs);
+        setShared(CHECKS_KEY, { prs, updated: Date.now(), error: null });
+        if (watching()) setShared(CHECKS_WATCHER_KEY, Date.now());
+        const problems = problemsOf(prs);
+        if (JSON.stringify(problems) !== JSON.stringify(shared(PROBLEMS_KEY) ?? [])) setShared(PROBLEMS_KEY, problems);
+        const counts = checksTally(prs);
+        if (JSON.stringify(counts) !== JSON.stringify(shared(CHECK_COUNTS_KEY))) setShared(CHECK_COUNTS_KEY, counts);
+      } catch (e) {
+        setShared(CHECKS_KEY, { ...(shared(CHECKS_KEY) ?? { prs: [] }), error: String(e?.message ?? e) });
+      }
+      this.scanningChecks = false;
+      cx.notify();
+    });
+  }
+
+  checksFor(row) {
+    return this.ciById?.get(row.id) ?? null;
+  }
+
+  checksShown(ci) {
+    return this.checksOpen.get(ci.id) ?? (ci.state === "failed" || Boolean(ci.queue));
+  }
+
+  failing(row) {
+    const ci = this.checksFor(row);
+    return Boolean(ci) && (ci.state === "failed" || ci.queue?.overall === "failed");
+  }
+
+  conflicting(row) {
+    return Boolean(this.checksFor(row)?.conflicts ?? row.conflicts);
+  }
+
+  needsFix(row) {
+    return !row.draft && (this.conflicting(row) || this.failing(row));
   }
 
   pollMentions(cx) {
@@ -246,12 +348,25 @@ export default class GitHub extends View {
         const me = body.data.viewer.login;
         const rows = (key) => (body.data[key]?.nodes ?? []).filter((pr) => pr?.id).map((pr) => toRow(pr, me));
         const mine = new Map([...rows("mine"), ...rows("assigned")].map((row) => [row.id, row]));
+        const asked = rows("reviews");
+        const askedIds = new Set(asked.map((row) => row.id));
+        const again = (body.data.again?.nodes ?? []).filter((pr) => pr?.id && !askedIds.has(pr.id))
+          .map((pr) => ({ pr, again: againOf(pr, me) })).filter((x) => x.again)
+          .map(({ pr, again }) => ({ ...toRow(pr, me), again: again.reason, askedAt: again.since }));
         const data = {
-          reviews: rows("reviews").sort((a, b) => a.askedAt.localeCompare(b.askedAt)),
+          reviews: [...asked, ...again].sort((a, b) => a.askedAt.localeCompare(b.askedAt)),
           mine: [...mine.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
         };
         this.announce(data.reviews);
         this.data = data;
+        this.review.me = me;
+        if (this.openRow && !watching()) {
+          const fresh = [...data.mine, ...data.reviews].find((row) => row.id === this.openRow.id);
+          if (fresh) {
+            this.openRow = fresh;
+            if (this.review.details.get(reviewKey(fresh))?.head !== fresh.head) this.review.open(fresh, cx);
+          }
+        }
         this.error = null;
         this.updated = new Date();
         this.publish();
@@ -270,7 +385,7 @@ export default class GitHub extends View {
     if (this.data && watching()) {
       for (const row of rows.filter((r) => !r.bot && !this.seen.has(r.id)).slice(0, 3)) {
         notify({
-          title: `Review requested: ${row.repo} #${row.number}`,
+          title: `${row.again === "dismissed" ? "Your approval was dismissed" : row.again === "updated" ? "Updated since you requested changes" : "Review requested"}: ${row.repo} #${row.number}`,
           body: `${row.title}, by ${row.author}`,
           level: "info",
           action: { name: "layout.select", args: VIEW },
@@ -330,6 +445,7 @@ export default class GitHub extends View {
 
   statusBadges(row, kind, t) {
     const badges = [];
+    if (kind === "reviews" && row.again) badges.push(this.badge(row.again === "dismissed" ? "Your approval was dismissed" : "Updated since you requested changes", AMBER, t));
     if (kind === "reviews") {
       if (row.codeOwner) badges.push(this.badge("Code owner", t.accent, t));
       if (row.team) badges.push(this.badge(`via ${row.team}`, null, t));
@@ -343,7 +459,7 @@ export default class GitHub extends View {
         badges.push(this.badge(row.waitingOn ? `Waiting on ${row.waitingOn} reviewer${row.waitingOn === 1 ? "" : "s"}` : "Needs a reviewer", AMBER, t));
       }
       if (row.openThreads) badges.push(this.badge(`${row.openThreads} open thread${row.openThreads === 1 ? "" : "s"}`, AMBER, t));
-      if (row.conflicts) badges.push(this.badge("Conflicts", RED, t));
+      if (this.conflicting(row)) badges.push(this.badge("Merge conflicts", RED, t));
       if (row.inQueue) badges.push(this.badge("In merge queue", t.accent, t));
       else if (row.autoMerge) badges.push(this.badge("Auto-merge on", t.accent, t));
     }
@@ -358,10 +474,12 @@ export default class GitHub extends View {
       .tooltip(row.draft ? "Draft" : "Ready for review")
       .when(!row.draft, (el) => el.bg(t.background).border_1().border_color(t.border))
       .when(row.draft, (el) => el.border_1().border_dashed().border_color(t.muted).opacity(0.6))
+      .when(kind === "mine" && this.needsFix(row), (el) => el.bg(`${RED}12`).border_color(`${RED}99`))
       .when(fresh, (el) => el.bg(`${GREEN}14`).border_color(`${GREEN}99`))
       .child(div().w(3).flex_none().self_stretch().rounded(2).bg(row.draft ? "#00000000" : GREEN))
       .hover((s) => s.border_color(t.accent))
-      .on_click(() => exec("open", [row.url]))
+      .tooltip("Open the review: guide, diff, comments and approve")
+      .on_click((_e, cx) => this.openReview(row, cx))
       .child(div().mt(5).size(9).flex_none().rounded(5).bg(dot))
       .child(v_flex().flex_1().min_w(0).gap(4)
         .child(h_flex().gap(8).items_center()
@@ -381,11 +499,72 @@ export default class GitHub extends View {
           .when(Boolean(row.checks), (el) => el.child(this.checksLabel(row, t)))
           .children(this.statusBadges(row, kind, t))
           .children(row.labels.map((label) => this.badge(label.name, `#${label.color}`, t)))))
+      .when(kind === "mine" && Boolean(this.checksFor(row)), (el) => {
+        const ci = this.checksFor(row);
+        const shown = this.checksShown(ci);
+        const summary = this.checks.summary(ci);
+        return el.child(h_flex().id(`checks-toggle-${row.id}`).flex_none().mt(1).px(7).py(2).gap(5).items_center().rounded(5).text_size(11)
+          .font_weight(600).text_color(summary.color)
+          .hover((s) => s.bg(t.hover))
+          .tooltip(shown ? "Hide the checks" : "Show the checks: workflows, failed job logs, re-runs and the merge queue")
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.checksOpen.set(ci.id, !shown); cx.notify(); })
+          .child(summary.text)
+          .child(svg(`mods/workspace-chrome/chevron-${shown ? "down" : "right"}.svg`).size(10).text_color(t.dim)));
+      })
       .child(div().id(`branch-${kind}-${row.id}`).flex_none().mt(1).px(7).py(2).rounded(5).text_size(11).text_color(t.dim)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); this.copyBranch(row); })
         .child("Copy branch"));
+  }
+
+  openReview(row, cx) {
+    if (this.openRow?.id === row.id) {
+      this.openRow = null;
+      cx.notify();
+      return;
+    }
+    this.openRow = row;
+    this.review.open(row, cx);
+    cx.notify();
+  }
+
+  compactRow(row, kind, t) {
+    const on = this.openRow?.id === row.id;
+    const fix = kind === "mine" && this.needsFix(row);
+    const fresh = (shared(FRESH_KEY) ?? []).includes(row.id);
+    const dot = row.checks ? (row.checks.failed ? RED : row.checks.running ? AMBER : row.checks.total ? GREEN : t.dim) : t.dim;
+    return v_flex().id(`prc-${kind}-${row.id}`).flex_none().w_full().px(10).py(7).gap(3).rounded(7).cursor_pointer()
+      .bg(on ? t.selected : t.background).border_1().border_color(on ? t.accent : fix ? `${RED}99` : fresh ? `${GREEN}99` : t.border)
+      .when(row.draft, (el) => el.opacity(0.6))
+      .hover((s) => s.border_color(t.accent))
+      .on_click((_e, cx) => this.openReview(row, cx))
+      .child(h_flex().gap(7).items_center()
+        .child(div().flex_none().size(8).rounded_full().bg(dot))
+        .when(fresh, (el) => el.child(div().flex_none().px(5).rounded(4).bg(GREEN).text_color("#0d1117").text_size(10).font_weight(800).child("NEW")))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_weight(on ? 700 : 600).text_color(t.foreground).child(row.title)))
+      .child(h_flex().gap(7).items_center().text_size(11).text_color(t.dim)
+        .child(div().flex_none().font_weight(600).child(`#${row.number}`))
+        .when(!row.yours, (el) => el.child(div().flex_none().max_w(110).truncate().child(row.author)))
+        .child(div().flex_none().text_color(GREEN).child(`+${row.additions}`))
+        .child(div().flex_none().text_color(RED).child(`-${row.deletions}`))
+        .when(Boolean(row.checks), (el) => el.child(this.checksLabel(row, t)))
+        .when(Boolean(row.again), (el) => el.child(div().flex_none().text_color(AMBER).child(row.again === "dismissed" ? "Approval dismissed" : "Updated")))
+        .when(this.conflicting(row), (el) => el.child(div().flex_none().text_color(RED).child("Conflicts")))
+        .when(fix && this.failing(row), (el) => el.child(div().flex_none().text_color(RED).child("Checks failing")))
+        .when(this.review.hasGuide(row), (el) => el.child(div().flex_none().px(5).rounded(4).bg("#a371f726").text_color("#a371f7").font_weight(700).child("Guide")))
+        .child(div().flex_1())
+        .child(div().flex_none().child(kind === "reviews" ? `waiting ${ago(row.askedAt)}` : `${ago(row.updatedAt)} ago`)));
+  }
+
+  prBlock(row, kind, t) {
+    if (this.openRow) return this.compactRow(row, kind, t);
+    const ci = kind === "mine" ? this.checksFor(row) : null;
+    if (!ci || !this.checksShown(ci)) return this.row(row, kind, t);
+    return v_flex().flex_none().w_full().gap(6)
+      .child(this.row(row, kind, t))
+      .child(div().flex_none().w_full().pl(13).child(this.checks.details(ci, Date.now(), t)));
   }
 
   repoGroup(name, rows, kind, t) {
@@ -412,7 +591,7 @@ export default class GitHub extends View {
           .child(svg(BOT_ICON).size(11)).child(String(bots.length))))
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).text_color(t.dim)))
       .when(!folded, (el) => el
-        .children(people.map((row) => this.row(row, kind, t)))
+        .children(people.map((row) => this.prBlock(row, kind, t)))
         .when(splitBots && !people.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("No people waiting here, only bots.")))
         .when(bots.length > 0, (el) => el
           .child(h_flex().id(`bots-${key}`).mt(2).gap(6).items_center().cursor_pointer().text_size(11).text_color(t.dim)
@@ -421,7 +600,7 @@ export default class GitHub extends View {
             .child(svg(`mods/workspace-chrome/chevron-${botsOpen ? "down" : "right"}.svg`).size(10))
             .child(svg(BOT_ICON).size(11))
             .child(div().font_weight(700).child(`${bots.length} bot PR${bots.length === 1 ? "" : "s"}`)))
-          .when(botsOpen, (el) => el.children(bots.map((row) => this.row(row, kind, t))))));
+          .when(botsOpen, (el) => el.children(bots.map((row) => (this.openRow ? this.compactRow(row, kind, t) : this.row(row, kind, t)))))));
   }
 
   tabCount(key) {
@@ -458,8 +637,8 @@ export default class GitHub extends View {
     }
     if (!this.data) return div().py(14).text_size(12.5).text_color(t.dim).child("Loading your pull requests...");
     const tab = TABS.find((x) => x.key === this.tab) ?? TABS[0];
-    const rows = this.data[tab.key];
-    if (!rows.length) return div().py(14).text_size(12.5).text_color(t.dim).child(tab.empty);
+    const rows = this.failingOnly && tab.key === "mine" ? this.data.mine.filter((row) => this.needsFix(row)) : this.data[tab.key];
+    if (!rows.length) return div().py(14).text_size(12.5).text_color(t.dim).child(this.failingOnly && tab.key === "mine" ? "None of your PRs has merge conflicts or failing checks." : tab.empty);
     const people = (list) => list.filter((row) => !row.bot).length;
     return v_flex().pb(20).children(this.owners().filter((owner) => rows.some((row) => row.owner === owner)).map((owner) => {
       const repos = new Map();
@@ -499,6 +678,25 @@ export default class GitHub extends View {
     cx.notify();
   }
 
+  failingButton(t) {
+    const on = this.failingOnly;
+    const count = (this.data?.mine ?? []).filter((row) => this.needsFix(row)).length;
+    const color = count ? RED : t.dim;
+    return h_flex().id("github-failing").flex_none().h(34).px(12).gap(6).items_center().rounded(8).cursor_pointer()
+      .bg(on ? `${RED}26` : t.raised).border_1().border_color(on ? RED : t.border)
+      .text_size(12).font_weight(700).text_color(t.foreground)
+      .hover((s) => s.bg(t.hover))
+      .tooltip("Show only your PRs with merge conflicts or failing checks (drafts left out)")
+      .on_click((_e, cx) => {
+        this.failingOnly = !on;
+        if (this.failingOnly) { this.tab = "mine"; localStorage.setItem("github.tab", "mine"); }
+        cx.notify();
+      })
+      .child(div().size(8).rounded_full().bg(color))
+      .child("Needs fixing")
+      .child(div().font_weight(800).text_color(color).child(String(count)));
+  }
+
   orderButton(t) {
     const on = this.ordering;
     return h_flex().id("github-order").flex_none().h(34).px(12).gap(6).items_center().rounded(8).cursor_pointer()
@@ -532,20 +730,34 @@ export default class GitHub extends View {
     if (watching()) return div();
     const t = theme();
     const status = this.loading ? "Refreshing..." : this.updated ? `${this.error ? "Refresh failed, last" : "Updated"} ${clock(this.updated)}` : "";
-    return v_flex().id("github").size_full().min_h(0).bg(t.background).text_size(13)
-      .child(h_flex().h(48).flex_none().px(20).gap(10).items_center().text_size(12).text_color(t.dim)
+    this.ciById = new Map((shared(CHECKS_KEY)?.prs ?? []).map((pr) => [pr.id, pr]));
+    return v_flex().id("github").relative().size_full().min_h(0).bg(t.background).text_size(13)
+      .child(h_flex().h(52).flex_none().px(20).gap(8).items_center().text_size(12).text_color(t.dim)
         .child(svg(PR_ICON).size(14).text_color(t.accent))
         .child(div().text_size(15).font_weight(700).text_color(t.foreground).child("Pull requests"))
+        .child(div().w(10))
+        .child(this.tabs(t)).child(this.failingButton(t)).child(this.orderButton(t))
         .child(div().flex_1())
         .child(div().child(status))
         .child(div().id("github-refresh").px(8).py(3).rounded(5).cursor_pointer().bg(t.raised).text_color(t.foreground)
           .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => this.refresh(cx))
+          .on_click((_e, cx) => { this.refresh(cx); this.refreshChecks(cx); })
           .child("Refresh")))
       .when(Boolean(this.mentionsBox(t)), (el) => el.child(h_flex().flex_none().w_full().px(20).justify_center().child(this.mentionsBox(t))))
-      .child(h_flex().flex_none().w_full().px(20).mt(6).gap(8).items_center().justify_center().child(this.tabs(t)).child(this.orderButton(t)))
       .when(this.ordering, (el) => el.child(h_flex().flex_none().w_full().px(20).justify_center().child(this.orderPanel(t))))
-      .child(v_flex().id("github-list").flex_1().min_h(0).mt(4).overflow_y_scrollbar()
-        .child(h_flex().w_full().px(20).justify_center().child(v_flex().w_full().max_w(920).child(this.body(t)))));
+      .when(!this.openRow, (el) => el.child(v_flex().id("github-list").flex_1().min_h(0).mt(4).overflow_y_scrollbar()
+        .child(h_flex().w_full().px(20).justify_center().child(v_flex().w_full().max_w(920).child(this.body(t))))))
+      .when(Boolean(this.openRow), (el) => {
+        const row = this.openRow;
+        const ci = this.checksFor(row);
+        const checks = row.yours || this.data?.mine.some((r) => r.id === row.id) ? ci : null;
+        return el.child(h_flex().flex_1().min_h(0).mt(8).px(20).pb(14).gap(12).items_start()
+          .child(v_flex().id("github-list").w(440).flex_none().h_full().min_h(0).overflow_y_scrollbar().child(this.body(t)))
+          .child(this.review.panel(row, t, (cx) => { this.openRow = null; cx.notify(); }, props()?.linear === true,
+            checks ? { label: this.checks.summary(checks).text, draw: () => this.checks.details(checks, Date.now(), t) } : null,
+            [...(this.data?.mine ?? []), ...(this.data?.reviews ?? [])].some((r) => r.id === row.id))));
+      })
+      .when(Boolean(this.checks.confirm), (el) => el.child(this.checks.confirmDialog(t)))
+      .when(Boolean(this.review.asking), (el) => el.child(this.review.askDialog(t)));
   }
 }
