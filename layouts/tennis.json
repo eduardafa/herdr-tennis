@@ -200,7 +200,14 @@
           "type": "block",
           "background": "background",
           "content": {
-            "mod": "github-prs"
+            "mod": "github-prs",
+            "props": {
+              "bots": [
+                { "name": "CodeRabbit", "check": "CodeRabbit", "author": "coderabbitai" },
+                { "name": "Sonar", "check": "SonarCloud Code Analysis" },
+                { "name": "Trivy", "check": "Scan PR changes" }
+              ]
+            }
           }
         },
         {
